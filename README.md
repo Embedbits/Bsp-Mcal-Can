@@ -14,7 +14,14 @@ This README is the landing page and the **specification of the interface** (mast
 own README with everything that is specific to the family: the instances of the device, their settings and the status of
 the implementation.
 
-> **Status: design.** No implementation exists yet, the interface below is a proposal. Stories and branches follow.
+> **Status: STM32H5 implemented (branch `Dev/STM32H5`).** FDCAN1 (every line), FDCAN2 (every line
+> except STM32H503 / STM32H562) and FDCAN3 (STM32H5E4 / H5E5 / H5F4 / H5F5 only), all confirmed
+> from the CMSIS device headers. Unit tests pass on all 12 STM32H5 lines; integration tests
+> compile for the target but were not run on hardware (no board access). The other families are
+> still a proposal, see the table below.
+>
+> **STM32C0 implemented (branch `Dev/STM32C0`, local):** FDCAN1 exists on the STM32C092 line
+> only, see [STM32C0 specifics](#stm32c0-specifics).
 
 ---
 
@@ -92,7 +99,8 @@ master.
 
 | Family | Branch | Controller | Status |
 |---|---|---|---|
-| STM32H5 | `Dev/STM32H5` | `FDCAN1` (STM32H503), `FDCAN1`, `FDCAN2` (most lines), `FDCAN1` ... `FDCAN3` (H5E / H5F lines): CAN FD with 64-byte payloads, two receive FIFOs, transmit FIFO / queue, transmit event FIFO, the kernel clock selected in the RCC | planned (first) |
+| STM32H5 | `Dev/STM32H5` | `FDCAN1` (every line), `FDCAN2` (every line except STM32H503 / STM32H562), `FDCAN3` (STM32H5E4 / H5E5 / H5F4 / H5F5 only): CAN FD with 64-byte payloads, two receive FIFOs, transmit FIFO / queue, transmit event FIFO, the kernel clock selected in the RCC, a fixed (non-configurable) message RAM layout per instance | implemented |
+| STM32C0 | `Dev/STM32C0` | `FDCAN1` (STM32C092 only), same IP and fixed message RAM layout as STM32H5, kernel clock PCLK / HSIKER / HSE | implemented |
 | STM32G4 | `Dev/STM32G4` | `FDCAN1` ... `FDCAN3` | planned |
 | STM32H7 | `Dev/STM32H7` | `FDCAN1` ... `FDCAN3` (shared message RAM) | planned |
 | STM32U5 | `Dev/STM32U5` | `FDCAN1` | planned |
@@ -260,6 +268,38 @@ canConfig.BusStateCallback = App_BusState;                       /* on CAN_BUS_O
 
 ---
 
+## STM32C0 specifics
+
+- Public interface of the STM32H5 module, implementation based on the Releases/STM32H5 branch (RM0490 chapter 28).
+  The FDCAN of STM32C0 has the same registers (no SIDFC / XIDFC / RXF0C / RXF1C / RXESC / TXESC / TXEFC) and the same
+  fixed message RAM layout as STM32H5: 0x350 bytes per instance (28 standard filters, 8 extended filters, two Rx FIFOs
+  of 3 elements, Tx event FIFO of 3 elements, 3 Tx buffer elements), `SRAMCAN_BASE` = 0x4000B400, 1 KB.
+- **Availability.** `FDCAN1` exists only on the STM32C092 line (checked in the CMSIS device headers of all six lines:
+  STM32C011, C031, C051, C071 and C091 have no FDCAN). The module is guarded by `FDCAN1`: on the other lines every
+  public function is present, returns `CAN_REQUEST_ERROR`, leaves the output parameters unchanged (`Can_Task` does
+  nothing, `Can_Get_ModuleVersion` still returns the version) and the pin enumerations hold only the `*_UNUSED` items.
+- **Kernel clock.** `RCC_PERIPH_FDCAN1_PCLK` (default), `RCC_PERIPH_FDCAN1_HSIKER` or `RCC_PERIPH_FDCAN1_HSE`
+  (`ClkSource` of the configuration); there is no PLL. The bit timing is searched from the frequency reported by Rcc.
+  The input clock divider `FDCAN_CKDIV` is left at its reset value (not divided).
+- **Interrupts.** Lines `FDCAN1_IT0` (30) and `FDCAN1_IT1` (31), priority 0 - 3 (Cortex-M0+). As in the STM32H5
+  module the module does not enable the interrupt sources (`FDCAN_IE`) and does not clear `FDCAN_IR`: the callbacks are
+  called from `Can_Task` (this is the behaviour of the source family, it is not redesigned).
+- **Cortex-M0+.** Message RAM words are accessed as aligned 32-bit words only (the frame data are packed into words
+  by shifts, no pointer to a byte member is used), the interrupt handler contains no division (the divisions of the
+  bit timing search run in `Can_Init` / `Can_Set_BitTiming`, not in the handler).
+- **Pins** (`CAN_TX_PIN_CAN1_P<x><y>`, `CAN_RX_PIN_CAN1_P<x><y>`) are generated from the STM32CubeMX database
+  (STM32C092 files, 0 differences): TX PA12, PB1, PB6, PB9, PB13, PC3, PC5, PC14, PD1; RX PA11, PB0, PB5, PB8, PB12,
+  PC2, PC4, PD0. The transceiver standby pin is a plain GPIO output (`StandbyPort` / `StandbyPin`).
+- **Device errata** (ES0625, STM32C091 / C092, section 2.11):
+  - 2.11.1 desynchronization with the edge filtering enabled (`FDCAN_CCCR.EFBI`) - the module never sets `EFBI`
+    (unit test `Ut_Can_Init_ValidConfig_EdgeFilteringStaysOff`, Device errata bug AB#2605),
+  - 2.11.2 two Tx FIFO messages sent inverted when dedicated Tx buffers and a Tx FIFO are used together (`TFQM` = 0) -
+    the module uses the Tx buffer elements only as one FIFO or one queue and the C0 FDCAN has no field to configure
+    dedicated buffers, so the condition cannot occur (tests `Ut_Can_Set_TxRequest_TwoFrames_UseOneTxFifo`,
+    `It_Can_LoopbackInternal_TwoFrames_ReceivedInOrder`, Device errata bug AB#2605).
+
+---
+
 ## Dependencies
 
 - **Rcc** - peripheral clock, kernel clock source selection and frequency, reset
@@ -280,6 +320,15 @@ All mandatory RCC, NVIC and GPIO configurations are handled internally.
 - **Integration tests** (target, probe-rs): the internal and the external loop-back of every frame type and length, two
   instances of one device (or two boards) exchanging frames at several bit rates, the filters against a generated
   traffic, the bus-off after a shorted bus and the recovery, the CAN FD data phase.
+
+- **STM32C0 test status.** Unit tests (55 test cases) pass on all 12 STM32C0 configurations: on the STM32C092 lines
+  they run the module against the emulated registers and message RAM, on the lines without FDCAN the tests of the module
+  are ignored and `Ut_Can_NoFdcan_RequestFunctions_ReturnError` checks the "not available" behaviour of every public
+  function. Integration tests (7 test cases, `Tests/IntegrationTests`) need no wiring: the controller runs in the internal
+  loop-back mode (a frame and two frames in a row are received back by the same instance), the other tests start / stop,
+  power down / up and read the bus state. On the lines without FDCAN the same set is built and every test checks
+  `CAN_REQUEST_ERROR`. They are compiled and linked for STM32C011x6 / C071xB / C092xC only - no STM32C0 board is
+  available, they were never run on hardware.
 
 ---
 
