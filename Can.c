@@ -478,6 +478,38 @@ static void Can_Clear_Filters( can_PeriphId_t periphId )
 
 
 /**
+ * \brief Reports whether an FDCAN instance other than the given one is initialized. The FDCAN
+ *        instances share one RCC enable bit, one RCC reset bit and one kernel clock multiplexer.
+ *
+ * \param periphId  [in]  : Instance the caller works on (never reported as the other one).
+ * \param clkSource [out] : Kernel clock source of the other initialized instance (unchanged when none).
+ *
+ * \return CAN_FUNCTION_ACTIVE when another instance is initialized, CAN_FUNCTION_INACTIVE otherwise.
+ */
+static can_FunctionState_t Can_Get_OtherInstanceActive( can_PeriphId_t periphId,
+                                                        rcc_PeriphId_t * const clkSource )
+{
+    can_FunctionState_t otherActive = CAN_FUNCTION_INACTIVE;
+
+    for( can_PeriphId_t idx = CAN_PERIPH_1; CAN_PERIPH_CNT > idx; idx++ )
+    {
+        if( ( periphId            != idx                          ) &&
+            ( CAN_FUNCTION_ACTIVE == can_State[ idx ].Initialized )    )
+        {
+            otherActive = CAN_FUNCTION_ACTIVE;
+            *clkSource  = can_State[ idx ].Config.ClkSource;
+        }
+        else
+        {
+            /* The instance itself, or an instance not initialized */
+        }
+    }
+
+    return ( otherActive );
+}
+
+
+/**
  * \brief Configures one GPIO pin as an FDCAN alternate function pin (TX or RX, same electrical setup).
  */
 static can_RequestState_t Can_Init_AltFuncGpio( uint32_t pinCode )
@@ -665,20 +697,23 @@ static nvic_PeriphIrqList_t Can_Get_IrqLine( can_PeriphId_t periphId )
     !defined(FDCAN3)
     (void)periphId; /* Single instance line: parameter not evaluated */
 #endif
+    if( CAN_PERIPH_1 == periphId )
+    {
+        irqLine = NVIC_PERIPH_IRQ_FDCAN1_IT0;
+    }
 #if defined(FDCAN2)
-    if( CAN_PERIPH_2 == periphId )
+    else if( CAN_PERIPH_2 == periphId )
     {
         irqLine = NVIC_PERIPH_IRQ_FDCAN2_IT0;
     }
-    else
-#endif
+#endif /* FDCAN2 */
 #if defined(FDCAN3)
-    if( CAN_PERIPH_3 == periphId )
+    else if( CAN_PERIPH_3 == periphId )
     {
         irqLine = NVIC_PERIPH_IRQ_FDCAN3_IT0;
     }
+#endif /* FDCAN3 */
     else
-#endif
     {
         irqLine = NVIC_PERIPH_IRQ_FDCAN1_IT0;
     }
@@ -698,20 +733,23 @@ static nvic_IsrCallback_t Can_Get_IsrHandler( can_PeriphId_t periphId )
     !defined(FDCAN3)
     (void)periphId; /* Single instance line: parameter not evaluated */
 #endif
+    if( CAN_PERIPH_1 == periphId )
+    {
+        isrHandler = Can_Isr_Fdcan1_It0;
+    }
 #if defined(FDCAN2)
-    if( CAN_PERIPH_2 == periphId )
+    else if( CAN_PERIPH_2 == periphId )
     {
         isrHandler = Can_Isr_Fdcan2_It0;
     }
-    else
-#endif
+#endif /* FDCAN2 */
 #if defined(FDCAN3)
-    if( CAN_PERIPH_3 == periphId )
+    else if( CAN_PERIPH_3 == periphId )
     {
         isrHandler = Can_Isr_Fdcan3_It0;
     }
+#endif /* FDCAN3 */
     else
-#endif
     {
         isrHandler = Can_Isr_Fdcan1_It0;
     }
@@ -792,26 +830,56 @@ can_RequestState_t Can_Get_DefaultConfig( can_Config_t * const canConfig )
  * \brief Initialises one FDCAN instance: clock, bit timing, mode, pins, interrupt line.
  *        Leaves the instance in CAN_STATE_STOPPED (Can_Set_Start brings it onto the bus).
  *
+ * \note The FDCAN instances share the RCC clock enable, the RCC reset and the kernel clock
+ *       multiplexer: the block is reset only when no other instance is initialized, and every
+ *       initialized instance uses the same ClkSource.
+ *
  * \param canConfig [in] : Configuration of the instance.
  *
- * \return CAN_REQUEST_OK, CAN_REQUEST_ERROR for a bad parameter or a hardware timeout
- *         (the instance is deinitialised in this case).
+ * \return CAN_REQUEST_OK, CAN_REQUEST_ERROR for a bad parameter, a ClkSource other than the one
+ *         of an initialized instance, a bit timing the kernel clock cannot make within the
+ *         tolerance (also a stopped kernel clock), an invalid mode or a hardware timeout (the
+ *         instance is deinitialised in this case).
  */
 can_RequestState_t Can_Init( const can_Config_t * const canConfig )
 {
     can_RequestState_t     retState  = CAN_REQUEST_ERROR;
     can_RequestState_t      cceState  = CAN_REQUEST_ERROR;
+    can_RequestState_t      cfgState  = CAN_REQUEST_ERROR;
     rcc_RequestState_t       rccState  = RCC_REQUEST_ERROR;
     can_InstanceState_t *     instState = CAN_NULL_PTR;
+    can_FunctionState_t        otherActive    = CAN_FUNCTION_INACTIVE;
+    rcc_PeriphId_t              otherClkSource = RCC_PERIPH_ID_CNT;
 
-    if( ( CAN_NULL_PTR    != canConfig                 ) &&
-        ( CAN_PERIPH_CNT  > canConfig->PeriphId )              )
+    if( ( CAN_NULL_PTR   != canConfig           ) &&
+        ( CAN_PERIPH_CNT >  canConfig->PeriphId )    )
+    {
+        otherActive = Can_Get_OtherInstanceActive( canConfig->PeriphId, &otherClkSource );
+    }
+    else
+    {
+        /* Bad parameter, rejected below */
+    }
+
+    if( ( CAN_NULL_PTR          != canConfig                 ) &&
+        ( CAN_PERIPH_CNT        >  canConfig->PeriphId       ) &&
+        ( ( CAN_FUNCTION_ACTIVE != otherActive          ) ||
+          ( otherClkSource      == canConfig->ClkSource )    )    )
     {
         instState = &can_State[ canConfig->PeriphId ];
 
         rccState = Rcc_Set_PeriphActive( canConfig->ClkSource );
-        (void)Rcc_Set_ResetActive( canConfig->ClkSource );
-        (void)Rcc_Set_ResetInactive( canConfig->ClkSource );
+
+        if( CAN_FUNCTION_ACTIVE != otherActive )
+        {
+            (void)Rcc_Set_ResetActive( canConfig->ClkSource );
+            (void)Rcc_Set_ResetInactive( canConfig->ClkSource );
+        }
+        else
+        {
+            /* The shared FDCAN block is in use by another instance: no block reset, CCCR.CCE resets
+               the FIFO and Tx buffer status of this instance, its configuration is written below */
+        }
 
         Can_Set_RegBit( canConfig->PeriphId, CAN_REG_CCCR, FDCAN_CCCR_INIT );
         cceState = Can_Reg_Wait_RegBitSet( canConfig->PeriphId, CAN_REG_CCCR, FDCAN_CCCR_INIT );
@@ -834,10 +902,29 @@ can_RequestState_t Can_Init( const can_Config_t * const canConfig )
             instState->Initialized = CAN_FUNCTION_ACTIVE;
 
             Can_Clear_Filters( canConfig->PeriphId );
-            (void)Can_Set_BitTiming( canConfig->PeriphId, &canConfig->BitTiming );
-            (void)Can_Set_Mode( canConfig->PeriphId, canConfig->Mode );
-            (void)Can_Set_AutoRetransmission( canConfig->PeriphId, canConfig->AutoRetransmission );
+            cfgState = Can_Set_BitTiming( canConfig->PeriphId, &canConfig->BitTiming );
 
+            if( CAN_REQUEST_OK == cfgState )
+            {
+                cfgState = Can_Set_Mode( canConfig->PeriphId, canConfig->Mode );
+            }
+            else
+            {
+                /* The kernel clock cannot make the bit timing within the tolerance (or is stopped) */
+            }
+
+            if( CAN_REQUEST_OK == cfgState )
+            {
+                cfgState = Can_Set_AutoRetransmission( canConfig->PeriphId, canConfig->AutoRetransmission );
+            }
+            else
+            {
+                /* Bit timing or mode not applied, rejected below */
+            }
+        }
+
+        if( CAN_REQUEST_OK == cfgState )
+        {
             if( CAN_FUNCTION_ACTIVE == canConfig->FdEnable )
             {
                 Can_Set_RegBit( canConfig->PeriphId, CAN_REG_CCCR, FDCAN_CCCR_FDOE | FDCAN_CCCR_BRSE );
@@ -856,9 +943,10 @@ can_RequestState_t Can_Init( const can_Config_t * const canConfig )
                 Can_Reset_RegBit( canConfig->PeriphId, CAN_REG_TXBC, FDCAN_TXBC_TFQM );
             }
 
+            /* Whole register: the global filter fields get their reset values also without the block reset */
             Can_Set_RegVal( canConfig->PeriphId,
                             CAN_REG_RXGFC,
-                            FDCAN_RXGFC_LSS | FDCAN_RXGFC_LSE,
+                            CAN_REG_MASK_ALL,
                             ( (uint32_t)CAN_STD_FILTER_ELEMENT_CNT << CAN_RXGFC_LSS_SHIFT ) |
                             ( (uint32_t)CAN_EXT_FILTER_ELEMENT_CNT << CAN_RXGFC_LSE_SHIFT )   );
 
@@ -898,10 +986,22 @@ can_RequestState_t Can_Init( const can_Config_t * const canConfig )
 
             retState = CAN_REQUEST_OK;
         }
+        else if( CAN_FUNCTION_ACTIVE == instState->Initialized )
+        {
+            /* The configuration cannot be applied: nothing is left initialized */
+            (void)Can_Deinit( canConfig->PeriphId );
+            retState = CAN_REQUEST_ERROR;
+        }
+        else
+        {
+            /* Clock enable or initialization mode failed, already deinitialized above */
+            retState = CAN_REQUEST_ERROR;
+        }
     }
     else
     {
-        /* Bad parameter (null pointer or invalid instance), nothing configured */
+        /* Bad parameter (null pointer or invalid instance), or a kernel clock source other than the
+           one of an initialized instance (shared multiplexer), nothing configured */
         retState = CAN_REQUEST_ERROR;
     }
 
@@ -912,19 +1012,34 @@ can_RequestState_t Can_Init( const can_Config_t * const canConfig )
 /**
  * \brief De-initialises one FDCAN instance (interrupt disabled, clock disabled, state reset).
  *
+ * \note The shared FDCAN clock is disabled only by the de-initialisation of the last
+ *       initialized instance.
+ *
  * \param periphId [in] : Instance to de-initialise.
  *
  * \return CAN_REQUEST_OK, CAN_REQUEST_ERROR for an invalid instance.
  */
 can_RequestState_t Can_Deinit( can_PeriphId_t periphId )
 {
-    can_RequestState_t retState = CAN_REQUEST_ERROR;
+    can_RequestState_t  retState       = CAN_REQUEST_ERROR;
+    can_FunctionState_t otherActive    = CAN_FUNCTION_INACTIVE;
+    rcc_PeriphId_t      otherClkSource = RCC_PERIPH_ID_CNT;
 
     if( CAN_PERIPH_CNT > periphId )
     {
         (void)Nvic_Set_PeriphIrq_Inactive( Can_Get_IrqLine( periphId ) );
         Can_Set_RegBit( periphId, CAN_REG_CCCR, FDCAN_CCCR_INIT );
-        (void)Rcc_Set_PeriphInactive( can_State[ periphId ].Config.ClkSource );
+
+        otherActive = Can_Get_OtherInstanceActive( periphId, &otherClkSource );
+
+        if( CAN_FUNCTION_ACTIVE != otherActive )
+        {
+            (void)Rcc_Set_PeriphInactive( can_State[ periphId ].Config.ClkSource );
+        }
+        else
+        {
+            /* Another instance still uses the shared FDCAN clock */
+        }
 
         can_State[ periphId ].State        = CAN_STATE_STOPPED;
         can_State[ periphId ].Initialized  = CAN_FUNCTION_INACTIVE;
@@ -949,9 +1064,9 @@ can_RequestState_t Can_Deinit( can_PeriphId_t periphId )
  */
 void Can_Task( void )
 {
-    for( uint8_t periphId = 0u; CAN_PERIPH_CNT > periphId; periphId++ )
+    for( can_PeriphId_t periphId = CAN_PERIPH_1; CAN_PERIPH_CNT > periphId; periphId++ )
     {
-        Can_Service( (can_PeriphId_t)periphId );
+        Can_Service( periphId );
     }
 }
 

@@ -22,12 +22,16 @@
 /* ============================= INCLUDES =================================== */
 #include "unity.h"                          /* Unity testing framework        */
 #include "IntegrationTesting.h"             /* Integration testing on target  */
+#include "Stm32.h"                          /* Device registers definition    */
 #include "Can_Port.h"                       /* Module under test              */
 /* ============================= TYPEDEFS =================================== */
 
 /* ======================= FORWARD DECLARATIONS ============================= */
 
 static can_RequestState_t ItCan_InitDefaultPins( can_Config_t * const config );
+#if defined(FDCAN2)
+static can_RequestState_t ItCan_SendReceiveBack( can_PeriphId_t periphId, can_Identifier_t frameId );
+#endif
 
 /* ========================= SYMBOLIC CONSTANTS ============================= */
 
@@ -96,6 +100,66 @@ static can_RequestState_t ItCan_InitDefaultPins( can_Config_t * const config )
 
     return ( retState );
 }
+
+
+#if defined(FDCAN2)
+/**
+ * \brief Transmits one standard data frame on a started instance in CAN_MODE_LOOPBACK_INTERNAL and
+ *        takes it back out of Rx FIFO 0.
+ *
+ * \param periphId [in] : Started instance.
+ * \param frameId  [in] : Identifier of the frame.
+ *
+ * \return CAN_REQUEST_OK when exactly the transmitted frame was received back, CAN_REQUEST_ERROR otherwise.
+ */
+static can_RequestState_t ItCan_SendReceiveBack( can_PeriphId_t periphId, can_Identifier_t frameId )
+{
+    can_RequestState_t retState = CAN_REQUEST_ERROR;
+    can_Frame_t        txFrame  = { 0u };
+    can_Frame_t        rxFrame  = { 0u };
+    can_TxHandle_t     txHandle = CAN_TX_HANDLE_INVALID;
+    can_FrameCnt_t     rxCnt    = 0u;
+
+    txFrame.Id        = frameId;
+    txFrame.IdType    = CAN_ID_STANDARD;
+    txFrame.FrameType = CAN_FRAME_DATA;
+    txFrame.Length    = IT_CAN_FRAME_LEN;
+    txFrame.Data[ 0 ] = IT_CAN_FRAME_DATA0;
+
+    retState = Can_Set_TxRequest( periphId, &txFrame, &txHandle );
+
+    for( uint32_t idx = 0u;
+         ( IT_CAN_RX_POLL_LOOP_MAX > idx   ) &&
+         ( CAN_REQUEST_OK          == retState ) &&
+         ( 0u                      == rxCnt    )    ;
+         idx++ )
+    {
+        (void)Can_Get_RxCount( periphId, CAN_RX_FIFO_0, &rxCnt );
+    }
+
+    if( ( CAN_REQUEST_OK == retState ) &&
+        ( 1u             == rxCnt    )    )
+    {
+        retState = Can_Get_RxFrame( periphId, CAN_RX_FIFO_0, &rxFrame );
+    }
+    else
+    {
+        retState = CAN_REQUEST_ERROR;
+    }
+
+    if( ( CAN_REQUEST_OK == retState   ) &&
+        ( frameId        == rxFrame.Id )    )
+    {
+        retState = CAN_REQUEST_OK;
+    }
+    else
+    {
+        retState = CAN_REQUEST_ERROR;
+    }
+
+    return ( retState );
+}
+#endif
 
 /* =============================== TESTS ==================================== */
 
@@ -250,4 +314,43 @@ void It_Can_PowerDownPowerUp_Initialized_NoFault( void )
     TEST_ASSERT_EQUAL( CAN_STATE_STOPPED, canState );
 
     TEST_ASSERT_EQUAL( CAN_REQUEST_OK, Can_Deinit( CAN_PERIPH_1 ) );
+}
+
+
+/**
+ * \brief Two instances in CAN_MODE_LOOPBACK_INTERNAL share the FDCAN block: the Can_Init of the
+ *        second instance does not reset the first one, the Can_Deinit of the second instance does
+ *        not stop the clock of the first one.
+ *
+ * \par Expected results
+ * - Both instances receive their own frame back while both are started, CAN_PERIPH_1 still
+ *   receives its frame back after Can_Deinit( CAN_PERIPH_2 ).
+ */
+void It_Can_TwoInstances_LoopbackInternal_SharedBlockKept( void )
+{
+#if defined(FDCAN2)
+    can_Config_t canConfig;
+
+    TEST_ASSERT_EQUAL( CAN_REQUEST_OK, ItCan_InitDefaultPins( &canConfig ) );
+    canConfig.Mode = CAN_MODE_LOOPBACK_INTERNAL;
+    TEST_ASSERT_EQUAL( CAN_REQUEST_OK, Can_Init( &canConfig ) );
+    TEST_ASSERT_EQUAL( CAN_REQUEST_OK, Can_Set_Start( CAN_PERIPH_1 ) );
+
+    canConfig.PeriphId = CAN_PERIPH_2;
+    canConfig.TxPin    = CAN_TX_PIN_UNUSED;
+    canConfig.RxPin    = CAN_RX_PIN_UNUSED;
+    TEST_ASSERT_EQUAL( CAN_REQUEST_OK, Can_Init( &canConfig ) );
+    TEST_ASSERT_EQUAL( CAN_REQUEST_OK, Can_Set_Start( CAN_PERIPH_2 ) );
+
+    TEST_ASSERT_EQUAL( CAN_REQUEST_OK, ItCan_SendReceiveBack( CAN_PERIPH_1, IT_CAN_FRAME_ID ) );
+    TEST_ASSERT_EQUAL( CAN_REQUEST_OK, ItCan_SendReceiveBack( CAN_PERIPH_2, IT_CAN_FRAME_ID + 1u ) );
+
+    TEST_ASSERT_EQUAL( CAN_REQUEST_OK, Can_Deinit( CAN_PERIPH_2 ) );
+    TEST_ASSERT_EQUAL( CAN_REQUEST_OK, ItCan_SendReceiveBack( CAN_PERIPH_1, IT_CAN_FRAME_ID ) );
+
+    TEST_ASSERT_EQUAL( CAN_REQUEST_OK, Can_Set_Stop( CAN_PERIPH_1 ) );
+    TEST_ASSERT_EQUAL( CAN_REQUEST_OK, Can_Deinit( CAN_PERIPH_1 ) );
+#else
+    TEST_IGNORE_MESSAGE( "Single FDCAN instance on this line" );
+#endif
 }

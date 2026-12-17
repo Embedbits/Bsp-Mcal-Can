@@ -256,6 +256,9 @@ canConfig.BusStateCallback = App_BusState;                       /* on CAN_BUS_O
 - **Callbacks** run in the interrupt; read the frames out and hand them to a task, do not process the protocol there.
 - **Filters.** The capacity of the lists is limited by the family (bxCAN: the banks, shared with the second controller;
   FDCAN: the message RAM elements). A list that does not fit is rejected as a whole; nothing is half-applied.
+- **Several instances.** The FDCAN instances share one RCC clock enable, one RCC reset and one kernel clock multiplexer:
+  `Can_Init` resets the FDCAN block only when no other instance is initialized, every initialized instance uses the same
+  `ClkSource` (another one is rejected), and the clock is disabled by the `Can_Deinit` of the last initialized instance.
 - **Low power.** The sleep / power-down and the wake-up on the bus activity differ in the families (and the wake-up from
   Stop may need the pin on the EXTI); the README of the family describes what works.
 - **Not part of the first version:** the time-triggered operation, the ISO-TP and other transport protocols, the

@@ -15,6 +15,7 @@
 /* ============================= INCLUDES =================================== */
 #include "unity.h"                          /* Unity testing framework        */
 #include "RegMem.h"                         /* Register memory emulation      */
+#include "Stm32.h"                          /* Device registers definition    */
 #include "Can_Port.h"                       /* Module under test (public)     */
 #include "Can.h"                            /* Private interface (test only)  */
 #include "Can_Reg.h"                        /* Register access (test only)    */
@@ -124,7 +125,7 @@ static void UtCan_InitNominal( void )
     Rcc_Set_PeriphActive_ExpectAndReturn( RCC_PERIPH_FDCAN_PLL1Q, RCC_REQUEST_OK );
     Rcc_Set_ResetActive_ExpectAnyArgsAndReturn( RCC_REQUEST_OK );
     Rcc_Set_ResetInactive_ExpectAnyArgsAndReturn( RCC_REQUEST_OK );
-    Rcc_Get_PeriphClk_ExpectAndReturn( RCC_PERIPH_FDCAN_PLL1Q, NULL, RCC_REQUEST_OK );
+    Rcc_Get_PeriphClk_ExpectAndReturn( RCC_PERIPH_FDCAN_PLL1Q, CAN_NULL_PTR, RCC_REQUEST_OK );
     Rcc_Get_PeriphClk_IgnoreArg_periphClk();
     Rcc_Get_PeriphClk_ReturnThruPtr_periphClk( &clkHz );
     Nvic_Set_PeriphIrq_Handler_ExpectAnyArgsAndReturn( NVIC_REQUEST_OK );
@@ -261,6 +262,35 @@ void Ut_Can_Init_RccFailure_DeinitializesInstance( void )
     TEST_ASSERT_EQUAL( CAN_REQUEST_ERROR, Can_Set_Start( CAN_PERIPH_1 ) );
 }
 
+
+/**
+ * \brief   Can_Init() rejects a configuration whose bit timing the kernel clock cannot make
+ *          (here: the kernel clock source is stopped, Rcc reports 0 Hz).
+ *
+ * \par Expected results
+ * - CAN_REQUEST_ERROR is returned, the instance is deinitialized (NVIC line and clock disabled),
+ *   Can_Set_Start() on the instance then also fails.
+ */
+void Ut_Can_Init_KernelClockStopped_ReturnsError( void )
+{
+    can_Config_t canConfig;
+    rcc_FreqHz_t clkHz = 0u;
+
+    TEST_ASSERT_EQUAL( CAN_REQUEST_OK, Can_Get_DefaultConfig( &canConfig ) );
+
+    Rcc_Set_PeriphActive_ExpectAndReturn( RCC_PERIPH_FDCAN_PLL1Q, RCC_REQUEST_OK );
+    Rcc_Set_ResetActive_ExpectAnyArgsAndReturn( RCC_REQUEST_OK );
+    Rcc_Set_ResetInactive_ExpectAnyArgsAndReturn( RCC_REQUEST_OK );
+    Rcc_Get_PeriphClk_ExpectAndReturn( RCC_PERIPH_FDCAN_PLL1Q, CAN_NULL_PTR, RCC_REQUEST_OK );
+    Rcc_Get_PeriphClk_IgnoreArg_periphClk();
+    Rcc_Get_PeriphClk_ReturnThruPtr_periphClk( &clkHz );
+    Nvic_Set_PeriphIrq_Inactive_ExpectAnyArgsAndReturn( NVIC_REQUEST_OK );
+    Rcc_Set_PeriphInactive_ExpectAndReturn( RCC_PERIPH_FDCAN_PLL1Q, RCC_REQUEST_OK );
+
+    TEST_ASSERT_EQUAL( CAN_REQUEST_ERROR, Can_Init( &canConfig ) );
+    TEST_ASSERT_EQUAL( CAN_REQUEST_ERROR, Can_Set_Start( CAN_PERIPH_1 ) );
+}
+
 /* ============================ STATE GATING ================================== */
 
 /**
@@ -348,7 +378,7 @@ void Ut_Can_Set_BitTiming_500kAt8MHz_FindsExactMatch( void )
     bitTiming.SamplePoint      = UT_CAN_SAMPLE_POINT_87_5;
     bitTiming.BitrateTolerance = UT_CAN_TOLERANCE_EXACT;
 
-    Rcc_Get_PeriphClk_ExpectAndReturn( RCC_PERIPH_FDCAN_PLL1Q, NULL, RCC_REQUEST_OK );
+    Rcc_Get_PeriphClk_ExpectAndReturn( RCC_PERIPH_FDCAN_PLL1Q, CAN_NULL_PTR, RCC_REQUEST_OK );
     Rcc_Get_PeriphClk_IgnoreArg_periphClk();
     Rcc_Get_PeriphClk_ReturnThruPtr_periphClk( &clkHz );
 
@@ -389,7 +419,7 @@ void Ut_Can_Set_BitTiming_UnreachableRate_ReturnsError( void )
     bitTiming.SamplePoint      = UT_CAN_SAMPLE_POINT_87_5;
     bitTiming.BitrateTolerance = UT_CAN_TOLERANCE_EXACT;
 
-    Rcc_Get_PeriphClk_ExpectAndReturn( RCC_PERIPH_FDCAN_PLL1Q, NULL, RCC_REQUEST_OK );
+    Rcc_Get_PeriphClk_ExpectAndReturn( RCC_PERIPH_FDCAN_PLL1Q, CAN_NULL_PTR, RCC_REQUEST_OK );
     Rcc_Get_PeriphClk_IgnoreArg_periphClk();
     Rcc_Get_PeriphClk_ReturnThruPtr_periphClk( &clkHz );
 
@@ -416,7 +446,7 @@ void Ut_Can_Set_BitTiming_FdDataPhase_FindsExactMatch( void )
     Rcc_Set_PeriphActive_ExpectAndReturn( RCC_PERIPH_FDCAN_PLL1Q, RCC_REQUEST_OK );
     Rcc_Set_ResetActive_ExpectAnyArgsAndReturn( RCC_REQUEST_OK );
     Rcc_Set_ResetInactive_ExpectAnyArgsAndReturn( RCC_REQUEST_OK );
-    Rcc_Get_PeriphClk_ExpectAndReturn( RCC_PERIPH_FDCAN_PLL1Q, NULL, RCC_REQUEST_OK );
+    Rcc_Get_PeriphClk_ExpectAndReturn( RCC_PERIPH_FDCAN_PLL1Q, CAN_NULL_PTR, RCC_REQUEST_OK );
     Rcc_Get_PeriphClk_IgnoreArg_periphClk();
     Rcc_Get_PeriphClk_ReturnThruPtr_periphClk( &clkHz );
     Nvic_Set_PeriphIrq_Handler_ExpectAnyArgsAndReturn( NVIC_REQUEST_OK );
@@ -429,7 +459,7 @@ void Ut_Can_Set_BitTiming_FdDataPhase_FindsExactMatch( void )
     bitTiming.DataBitrate     = UT_CAN_DATA_BITRATE_2M;
     bitTiming.DataSamplePoint = UT_CAN_DATA_SAMPLE_POINT_80;
 
-    Rcc_Get_PeriphClk_ExpectAndReturn( RCC_PERIPH_FDCAN_PLL1Q, NULL, RCC_REQUEST_OK );
+    Rcc_Get_PeriphClk_ExpectAndReturn( RCC_PERIPH_FDCAN_PLL1Q, CAN_NULL_PTR, RCC_REQUEST_OK );
     Rcc_Get_PeriphClk_IgnoreArg_periphClk();
     Rcc_Get_PeriphClk_ReturnThruPtr_periphClk( &clkHz );
 
@@ -706,15 +736,90 @@ void UtCan_Mutation_BitTimingTolerance_BoundaryRespected( void )
     bitTiming.SamplePoint      = UT_CAN_SAMPLE_POINT_87_5;
     bitTiming.BitrateTolerance = UT_CAN_TOLERANCE_EXACT;
 
-    Rcc_Get_PeriphClk_ExpectAndReturn( RCC_PERIPH_FDCAN_PLL1Q, NULL, RCC_REQUEST_OK );
+    Rcc_Get_PeriphClk_ExpectAndReturn( RCC_PERIPH_FDCAN_PLL1Q, CAN_NULL_PTR, RCC_REQUEST_OK );
     Rcc_Get_PeriphClk_IgnoreArg_periphClk();
     Rcc_Get_PeriphClk_ReturnThruPtr_periphClk( &clkHz );
     TEST_ASSERT_EQUAL( CAN_REQUEST_ERROR, Can_Set_BitTiming( CAN_PERIPH_1, &bitTiming ) );
 
     bitTiming.BitrateTolerance = UT_CAN_TOLERANCE_WIDE; /* 0.5 %, covers the 0.2 % deviation */
 
-    Rcc_Get_PeriphClk_ExpectAndReturn( RCC_PERIPH_FDCAN_PLL1Q, NULL, RCC_REQUEST_OK );
+    Rcc_Get_PeriphClk_ExpectAndReturn( RCC_PERIPH_FDCAN_PLL1Q, CAN_NULL_PTR, RCC_REQUEST_OK );
     Rcc_Get_PeriphClk_IgnoreArg_periphClk();
     Rcc_Get_PeriphClk_ReturnThruPtr_periphClk( &clkHz );
     TEST_ASSERT_EQUAL( CAN_REQUEST_OK, Can_Set_BitTiming( CAN_PERIPH_1, &bitTiming ) );
+}
+
+/* ========================== SHARED FDCAN BLOCK =============================== */
+
+/**
+ * \brief   Can_Init() / Can_Deinit() of a second instance leave the shared FDCAN block of an
+ *          initialized instance alone (one RCC enable, reset and kernel clock multiplexer).
+ *
+ * \par Expected results
+ * - Can_Init( CAN_PERIPH_2 ) enables the clock without the block reset (no Rcc_Set_ResetActive /
+ *   Rcc_Set_ResetInactive call), Can_Deinit( CAN_PERIPH_2 ) leaves the clock enabled
+ *   (no Rcc_Set_PeriphInactive call), CAN_PERIPH_1 stays initialized; Can_Deinit( CAN_PERIPH_1 )
+ *   then disables the clock.
+ */
+void Ut_Can_Init_SecondInstance_SharedBlockKept( void )
+{
+#if defined(FDCAN2)
+    can_Config_t canConfig;
+    rcc_FreqHz_t clkHz = UT_CAN_KERNEL_CLK_8MHZ;
+
+    UtCan_InitNominal();
+
+    TEST_ASSERT_EQUAL( CAN_REQUEST_OK, Can_Get_DefaultConfig( &canConfig ) );
+    canConfig.PeriphId = CAN_PERIPH_2;
+
+    Rcc_Set_PeriphActive_ExpectAndReturn( RCC_PERIPH_FDCAN_PLL1Q, RCC_REQUEST_OK );
+    Rcc_Get_PeriphClk_ExpectAndReturn( RCC_PERIPH_FDCAN_PLL1Q, CAN_NULL_PTR, RCC_REQUEST_OK );
+    Rcc_Get_PeriphClk_IgnoreArg_periphClk();
+    Rcc_Get_PeriphClk_ReturnThruPtr_periphClk( &clkHz );
+    Nvic_Set_PeriphIrq_Handler_ExpectAnyArgsAndReturn( NVIC_REQUEST_OK );
+    Nvic_Set_PeriphIrq_Prio_ExpectAnyArgsAndReturn( NVIC_REQUEST_OK );
+    Nvic_Set_PeriphIrq_Active_ExpectAnyArgsAndReturn( NVIC_REQUEST_OK );
+    TEST_ASSERT_EQUAL( CAN_REQUEST_OK, Can_Init( &canConfig ) );
+
+    Nvic_Set_PeriphIrq_Inactive_ExpectAnyArgsAndReturn( NVIC_REQUEST_OK );
+    TEST_ASSERT_EQUAL( CAN_REQUEST_OK, Can_Deinit( CAN_PERIPH_2 ) );
+
+    TEST_ASSERT_EQUAL( CAN_REQUEST_OK, Can_Set_Start( CAN_PERIPH_1 ) );
+
+    Nvic_Set_PeriphIrq_Inactive_ExpectAnyArgsAndReturn( NVIC_REQUEST_OK );
+    Rcc_Set_PeriphInactive_ExpectAndReturn( RCC_PERIPH_FDCAN_PLL1Q, RCC_REQUEST_OK );
+    TEST_ASSERT_EQUAL( CAN_REQUEST_OK, Can_Deinit( CAN_PERIPH_1 ) );
+#else
+    TEST_IGNORE_MESSAGE( "Single FDCAN instance on this line" );
+#endif
+}
+
+
+/**
+ * \brief   Can_Init() rejects a second instance with a kernel clock source other than the one of
+ *          the initialized instance (shared multiplexer).
+ *
+ * \par Expected results
+ * - CAN_REQUEST_ERROR is returned without any Rcc / Nvic call, CAN_PERIPH_2 stays uninitialized.
+ */
+void Ut_Can_Init_SecondInstanceOtherClkSource_Rejected( void )
+{
+#if defined(FDCAN2)
+    can_Config_t canConfig;
+
+    UtCan_InitNominal();
+
+    TEST_ASSERT_EQUAL( CAN_REQUEST_OK, Can_Get_DefaultConfig( &canConfig ) );
+    canConfig.PeriphId  = CAN_PERIPH_2;
+    canConfig.ClkSource = RCC_PERIPH_FDCAN_PLL2Q;
+
+    TEST_ASSERT_EQUAL( CAN_REQUEST_ERROR, Can_Init( &canConfig ) );
+    TEST_ASSERT_EQUAL( CAN_REQUEST_ERROR, Can_Set_Start( CAN_PERIPH_2 ) );
+
+    Nvic_Set_PeriphIrq_Inactive_ExpectAnyArgsAndReturn( NVIC_REQUEST_OK );
+    Rcc_Set_PeriphInactive_ExpectAndReturn( RCC_PERIPH_FDCAN_PLL1Q, RCC_REQUEST_OK );
+    TEST_ASSERT_EQUAL( CAN_REQUEST_OK, Can_Deinit( CAN_PERIPH_1 ) );
+#else
+    TEST_IGNORE_MESSAGE( "Single FDCAN instance on this line" );
+#endif
 }
