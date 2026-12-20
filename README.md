@@ -14,7 +14,11 @@ This README is the landing page and the **specification of the interface** (mast
 own README with everything that is specific to the family: the instances of the device, their settings and the status of
 the implementation.
 
-> **Status: design.** No implementation exists yet, the interface below is a proposal. Stories and branches follow.
+> **Status: STM32H5 and STM32H7 implemented (branches `Dev/STM32H5`, `Dev/STM32H7`).** STM32H7:
+> FDCAN1 and FDCAN2 on every line, FDCAN3 on STM32H723 / H725 / H730 / H733 / H735 (confirmed from
+> the CMSIS device headers); unit tests pass on 7 STM32H7 lines, integration tests pass on
+> NUCLEO-H7A3ZI-Q and NUCLEO-H755ZI-Q, see [STM32H7 implementation](#stm32h7-implementation).
+> The other families are still a proposal, see the table below.
 
 ---
 
@@ -92,9 +96,9 @@ master.
 
 | Family | Branch | Controller | Status |
 |---|---|---|---|
-| STM32H5 | `Dev/STM32H5` | `FDCAN1` (STM32H503), `FDCAN1`, `FDCAN2` (most lines), `FDCAN1` ... `FDCAN3` (H5E / H5F lines): CAN FD with 64-byte payloads, two receive FIFOs, transmit FIFO / queue, transmit event FIFO, the kernel clock selected in the RCC | planned (first) |
+| STM32H5 | `Dev/STM32H5` | `FDCAN1` (every line), `FDCAN2` (every line except STM32H503 / STM32H562), `FDCAN3` (STM32H5E4 / H5E5 / H5F4 / H5F5 only): CAN FD with 64-byte payloads, two receive FIFOs, transmit FIFO / queue, transmit event FIFO, the kernel clock selected in the RCC, a fixed (non-configurable) message RAM layout per instance | implemented |
 | STM32G4 | `Dev/STM32G4` | `FDCAN1` ... `FDCAN3` | planned |
-| STM32H7 | `Dev/STM32H7` | `FDCAN1` ... `FDCAN3` (shared message RAM) | planned |
+| STM32H7 | `Dev/STM32H7` | `FDCAN1`, `FDCAN2` (every line), `FDCAN3` (STM32H723 / H725 / H730 / H733 / H735 only); the classic lines with the configurable 10-Kbyte message RAM shared by the instances (the module programs the STM32H5 layout per instance), STM32H7R / STM32H7S with the controller of STM32H5 (fixed layout); see [STM32H7 implementation](#stm32h7-implementation) | implemented |
 | STM32U5 | `Dev/STM32U5` | `FDCAN1` | planned |
 | STM32L4 | `Dev/STM32L4` | `CAN1` (bxCAN) | planned |
 | STM32F4, STM32F7 | `Dev/STM32F4`, `Dev/STM32F7` | `CAN1`, `CAN2`, and `CAN3` where the device has it (bxCAN, the second controller uses the filter banks of the first) | planned |
@@ -252,6 +256,9 @@ canConfig.BusStateCallback = App_BusState;                       /* on CAN_BUS_O
 - **Callbacks** run in the interrupt; read the frames out and hand them to a task, do not process the protocol there.
 - **Filters.** The capacity of the lists is limited by the family (bxCAN: the banks, shared with the second controller;
   FDCAN: the message RAM elements). A list that does not fit is rejected as a whole; nothing is half-applied.
+- **Several instances.** The FDCAN instances share one RCC clock enable, one RCC reset and one kernel clock multiplexer:
+  `Can_Init` resets the FDCAN block only when no other instance is initialized, every initialized instance uses the same
+  `ClkSource` (another one is rejected), and the clock is disabled by the `Can_Deinit` of the last initialized instance.
 - **Low power.** The sleep / power-down and the wake-up on the bus activity differ in the families (and the wake-up from
   Stop may need the pin on the EXTI); the README of the family describes what works.
 - **Not part of the first version:** the time-triggered operation, the ISO-TP and other transport protocols, the
@@ -333,6 +340,74 @@ target_link_libraries( User_Lib PRIVATE Can_Lib )
 1. Link `Can_Lib` to your CMake library.
 2. Include `Can_Port.h` in your project.
 3. Configure the module as needed for your hardware.
+
+---
+
+## STM32H7 implementation
+
+Branch `Dev/STM32H7`, library `Can_Lib`. The port of the STM32H5 module (the same interface; RM0433, RM0399, RM0455, RM0468,
+RM0477 chapter FDCAN), based on `Dev/STM32H5` with the fixes AB#2401 (shared FDCAN block) and AB#2408 (configuration that cannot
+be applied is rejected by `Can_Init`). Status: implemented. The unit tests (29 cases, including the message RAM configuration of
+the classic lines and the slice of the second instance) pass on STM32H723, H743, H755, H7A3, H7B3, H7R3 and H7S7. The
+integration tests pass on NUCLEO-H7A3ZI-Q and NUCLEO-H755ZI-Q (8 / 8, among them two instances in internal loop-back at the
+same time); the firmware also builds for STM32H723, H743 and H7S3 (NUCLEO-H7S3L8 not on the IT agent).
+
+### Not verified
+
+The boards of the IT agent carry no CAN transceiver and no second node: frames on a real bus, the external loop-back, the CAN FD
+data phase with the bit rate switch, the bus-off and its recovery, `FDCAN3` (STM32H72x / H73x only, the NUCLEO-H723ZG was in use
+by another test session) and the STM32H7R / STM32H7S controller are verified by the unit tests only.
+
+### Device lines
+
+| Lines | Instances | Message RAM |
+|---|---|---|
+| STM32H742 / H743 / H745 / H747 / H750 / H753 / H755 / H757, H7A3 / H7B0 / H7B3 | `FDCAN1`, `FDCAN2` | 10 Kbyte at `SRAMCAN_BASE` shared by the instances, configurable |
+| STM32H723 / H725 / H730 / H733 / H735 | `FDCAN1`, `FDCAN2`, `FDCAN3` | 10 Kbyte at `SRAMCAN_BASE` shared by the instances, configurable |
+| STM32H7R3 / H7R7 / H7S3 / H7S7 | `FDCAN1`, `FDCAN2` | fixed layout per instance (the controller of STM32H5) |
+
+- **Message RAM layout.** Every instance has the slice of the STM32H5 controller: `0x350` byte at
+  `SRAMCAN_BASE + index * 0x350` with 28 standard filters, 8 extended filters, 3 + 3 Rx FIFO elements, 3 Tx event elements and
+  3 Tx FIFO / queue elements, 64 data byte per element. On the classic lines `Can_Init` writes this layout into `SIDFC`, `XIDFC`, `RXF0C`,
+  `RXF1C`, `RXESC`, `TXBC`, `TXESC` and `TXEFC` (start addresses as byte offsets from `SRAMCAN_BASE`); no dedicated Rx / Tx
+  buffer is used. The three slices take `0x9F0` of the 10 Kbyte, the rest stays unused. The interface and its limits are the
+  same on every line.
+- **Kernel clock.** `ClkSource` selects `RCC_PERIPH_FDCAN_HSE`, `RCC_PERIPH_FDCAN_PLL1Q` (default) or `RCC_PERIPH_FDCAN_PLL2Q`; one
+  multiplexer, one clock enable and one reset serve all instances (see Behaviour and limits, "Several instances"). The clock
+  calibration unit of the classic lines stays in its reset state (bypassed, divider 1): the kernel clock is the clock of the bit
+  timing. The output of the selected PLL has to run: `Can_Init` rejects a bit timing that a stopped clock cannot make.
+- **Global filter.** `GFC` on the classic lines (the list sizes are in `SIDFC` / `XIDFC`), `RXGFC` on STM32H7R / STM32H7S.
+- **Interrupt lines.** Line 0 of every instance (`FDCANx_IT0`); the line 1 and the calibration interrupt are not used.
+
+### Files
+
+| File | Content |
+|---|---|
+| `Can_Types.h`, `Can_Port.h` | Public interface |
+| `Can_Pins.h` | Pin lists (TX, RX), generated from the STM32CubeMX database: one list for STM32H7R / STM32H7S and one for the other lines (`STM32H7RS`), a pad that not every line of the group has is guarded by the device line |
+| `Can.h` | Private run-time state |
+| `Can.c` | Module management, bit timing, modes, filters, transmission, reception, bus state, the message RAM configuration of the classic lines |
+| `Can_Reg.c`, `Can_Reg.h` | The only place that touches the registers and the message RAM: bounds checked accessors, the register list per family |
+
+### Device errata
+
+The FDCAN items of the errata sheets ES0392 Rev 15 (STM32H742 / H743 / H750 / H753), ES0445 Rev 6 (STM32H745 / H747 / H755 /
+H757), ES0478 Rev 12 (STM32H7A3 / H7B0 / H7B3), ES0491 Rev 9 (STM32H723 / H725 / H730 / H733 / H735) and ES0596 Rev 10
+(STM32H7R / STM32H7S):
+
+| Erratum | Lines (section) | Handling |
+|---|---|---|
+| Wrong data may be read from message RAM by the CPU when using two FDCANs | H742 / H743 / H750 / H753 revision Y / W (ES0392 2.24.2) | Documented, no workaround: while two instances run, a CPU read of the message RAM (`Can_Get_RxFrame`) may return wrong data; on these revisions use one instance at a time. |
+| DAR mode transmission failure due to lost arbitration | H742 / H743 / H750 / H753, H745 / H747 / H755 / H757, H7A3 / H7B0 / H7B3, H723 / H725 / H730 / H733 / H735 (ES0392 2.24.5, ES0445 2.23.3, ES0478 2.18.3, ES0491 2.22.3) | Documented: without the automatic retransmission (`AutoRetransmission` inactive) a frame may fail after an arbitration lost at the first two identifier bits; `Can_Get_TxState` then reports it as not transmitted and the application requests it again (the workaround of the sheets). |
+| Desynchronization under specific condition with edge filtering enabled | all (ES0392 2.24.3, ES0445 2.23.1, ES0478 2.18.1, ES0491 2.22.1, ES0596 2.19.1) | Not affected: the module keeps the edge filtering disabled (`CCCR.EFBI = 0`). |
+| Tx FIFO messages inverted under specific buffer usage and priority setting | all (ES0392 2.24.4, ES0445 2.23.2, ES0478 2.18.2, ES0491 2.22.2, ES0596 2.19.2) | Not affected: no dedicated Tx buffer is used (`TXBC.NDTB = 0`), only the Tx FIFO / queue. |
+| Writing FDCAN_TTTS during initialization corrupts FDCAN_TTTMC | H742 / H743 / H750 / H753 revision Y / W (ES0392 2.24.1) | Not affected: the TT-CAN is not used, `FDCAN_TTTS` is never written. |
+
+### Open points of the common code
+
+The code shared with STM32H5 has the open Bug AB#2402: the interrupt enables of the instance are not written (the callbacks run
+from `Can_Task` only, `TxCallback` and `RxOverflowCallback` are not called) and the transmitter delay compensation of the CAN FD
+data phase is not configured. The fix needs a decision and applies to both families.
 
 ---
 
